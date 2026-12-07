@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>고양이 청소부 — 1스테이지 시제품</title>
+<style>
+body{margin:0;background:#15171c;color:#eee;font:14px "Malgun Gothic",sans-serif;display:flex;flex-direction:column;align-items:center}
+canvas{display:block;border-radius:10px;margin-top:10px;box-shadow:0 6px 24px #0008}
+#ui{width:420px;display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:8px 0}
+button{padding:10px 6px;border:0;border-radius:9px;background:linear-gradient(#3b86f0,#2a62c4);color:#fff;font:bold 13.5px "Malgun Gothic";cursor:pointer;box-shadow:0 3px 0 #1b3f80}
+button:disabled{background:#4a4d55;box-shadow:0 3px 0 #2c2e33;color:#9a9da5;cursor:default}
+#log{width:420px;color:#aab;font-size:12.5px;line-height:1.6;min-height:40px}
+</style></head><body>
+<canvas id="c" width="420" height="660"></canvas>
+<div id="ui" style="grid-template-columns:1fr 1fr 1fr">
+<button id="bUp">세척총 강화</button><button id="bSpeed">속도 ×1</button><button id="bRestart">처음부터 다시</button>
+</div>
+<div id="log">고양이 청소부 분대가 낙서투성이 거리를 걸어가며 자동으로 세척총을 쏩니다. 길을 막은 낙서 바리케이드 앞에서는 멈춰서 지우고, 길가 건물의 낙서를 지우면 보너스 코인이 나옵니다. 웨이브 시간 안에 구역 끝까지 가야 하고, 막히면 아래 강화 버튼으로 총을 키웁니다.</div>
+<script>
+const C=document.getElementById('c'),X=C.getContext('2d'),W=420,H=660;
+const RL=150,RR=270,PITCH=58,SEG=640,WAVES=5,SQ_Y=530;
+const COLS=[8,76,282,350];
+const WALL=['#e8c9a0','#d9a87e','#f0d9b5','#c9b39a','#e3b98f'],ROOF=['#b5523b','#8f4a3a','#6b7fa8','#7a9a5a','#a0633a'];
+const INK=['#e0349a','#7b3fe0','#20b070','#ff6a1a','#1a8ae0','#d01c1c'];
+let S=null;
+function rnd(a,b){return a+Math.random()*(b-a);}
+function newRun(keep){
+  const k=keep||{coins:0,lv:1,guns:[1,1,1],reb:0};
+  S={...k,speed:S?S.speed:1,t:0,wave:1,boss:null,state:'walk',squad:0,segStart:0,timer:30,houses:[],tags:[],shots:[],parts:[],pops:[],walking:true};
+  buildSeg();
+}
+function hp(w){return Math.round(30*Math.pow(1.5,Math.min(w,WAVES)-1));}
+function strokes(n){const a=[];for(let i=0;i<n;i++)a.push({x1:rnd(-.45,.45),y1:rnd(-.4,.4),x2:rnd(-.45,.45),y2:rnd(-.4,.4),c:INK[Math.random()*INK.length|0],w:rnd(2,5)});return a;}
+function buildSeg(){
+  const y0=S.segStart,rows=Math.floor(SEG/PITCH);
+  S.houses=S.houses.filter(h=>h.y>y0+10);S.tags=S.tags.filter(t=>t.y>y0+10&&t.hp>0);
+  for(let r=1;r<=rows;r++){
+    const y=y0-r*PITCH;
+    COLS.forEach((x,ci)=>{const h={x,y,w:62,h:50,wall:WALL[(r*3+ci)%5],roof:ROOF[(r+ci*2)%5]};S.houses.push(h);
+      if(Math.random()<0.35&&r>1)S.tags.push({wv:S.wave,x:x+31,y:y+30,w:54,h:30,hp:hp(S.wave)*0.6,max:hp(S.wave)*0.6,road:false,st:strokes(5)});});
+    if(r>1&&r%3===0){ // 길을 막는 낙서 바리케이드
+      S.tags.push({wv:S.wave,x:W/2,y:y+25,w:110,h:26,hp:hp(S.wave),max:hp(S.wave),road:true,st:strokes(8)});}
+  }
+  S.timer=S.wave>WAVES?45:30;S.cleared=0;
+}
+function bossTag(){const m=hp(WAVES)*10;const t={x:W/2,y:S.segStart-SEG+60,w:300,h:90,hp:m,max:m,road:true,boss:true,st:strokes(40)};S.tags.push(t);S.boss=t;}
+function cats(){const n=S.guns.length;return S.guns.map((g,i)=>({x:W/2-(n-1)*20+i*40,y:S.squad+(i%2)*14,g,i}));}
+function dmg(g){return (5+S.lv*2.4)*Math.pow(2.1,g-1)*(1+S.reb*0.9);}
+function step(dt){
+  S.t+=dt;
+  if(S.state==='clear')return;
+  if(S.state==='retry'){S.rt-=dt;if(S.rt<=0){S.squad=S.segStart;S.tags=[];S.houses=[];S.boss=null;buildSeg();if(S.wave>WAVES)bossTag();S.state='walk';}return;}
+  S.timer-=dt;
+  if(S.timer<=0){S.state='retry';S.rt=1.5;msg('시간 안에 구역을 못 지났습니다 — 웨이브 다시 (총을 강화해 보세요)');return;}
+  const block=S.tags.some(t=>t.hp>0&&t.y<S.squad&&t.y>S.squad-90);
+  S.walking=!block;if(!block)S.squad-=46*dt;
+  S.alive=S.tags.filter(t=>t.hp>0&&t.wv===S.wave).length;
+  if(S.wave<=WAVES&&S.squad<S.segStart-SEG)S.squad=S.segStart-SEG;
+  for(const c of cats()){
+    S['cd'+c.i]=(S['cd'+c.i]||0)-dt;if(S['cd'+c.i]>0)continue;
+    const cand=S.tags.filter(t=>t.hp>0&&t.y<c.y+170&&t.y>c.y-300);if(!cand.length)continue;
+    cand.sort((a,b)=>((a.road?-400:0)+Math.hypot(a.x-c.x,a.y-c.y))-((b.road?-400:0)+Math.hypot(b.x-c.x,b.y-c.y)));
+    const t=cand[Math.min(c.i%2,cand.length-1)];S['cd'+c.i]=0.3;
+    S.shots.push({x:c.x,y:c.y-18,tx:t.x+rnd(-.4,.4)*t.w,ty:t.y+rnd(-.3,.3)*t.h,t,d:dmg(c.g),k:0,g:c.g});
+  }
+  for(const s of S.shots){s.k+=dt*3.4;if(s.k>=1&&!s.done){s.done=true;splash(s.tx,s.ty);
+    if(s.t.hp>0){s.t.hp-=s.d;if(s.t.hp<=0){s.t.hp=0;reward(s.t);}}}}
+  S.shots=S.shots.filter(s=>!s.done);S.tags=S.tags.filter(t=>t.hp>0);
+  if(S.wave<=WAVES&&S.squad<=S.segStart-SEG&&S.alive===0){S.wave++;S.segStart-=SEG;buildSeg();
+    if(S.wave>WAVES){bossTag();msg('거대 건물 낙서 등장! 지우면 스테이지 클리어');}else msg('웨이브 '+S.wave);}
+  if(S.boss&&S.boss.hp<=0){S.state='clear';msg('1스테이지 클리어! ');}
+  if(S.boss&&S.squad<S.boss.y+130)S.squad=S.boss.y+130;
+}
+function reward(t){if(t.wv===S.wave)S.cleared++;const base=Math.round((t.boss?150:t.road?10:7)*Math.pow(1.3,Math.min(S.wave,WAVES)-1));pop(t,t.road?'길이 열림!':'깨끗!','#ffe066');
+  for(let i=0;i<10;i++)S.parts.push({x:t.x+rnd(-.5,.5)*t.w,y:t.y,vx:rnd(-40,40),vy:rnd(-80,-20),a:.9,c:'#fff8b0'});}
+function splash(x,y){for(let i=0;i<4;i++)S.parts.push({x,y,vx:rnd(-45,45),vy:-Math.random()*70,a:.5,c:'#bfefff'});}
+function pop(t,s,c){S.pops.push({x:t.x,y:t.y-20,t:s,c,a:1.3});}
+function msg(t){document.getElementById('log').innerHTML='<b style="color:#ffd27a">'+t+'</b>';}
+function drawTag(t){
+  const r=t.hp/t.max;
+  if(t.road){X.fillStyle='#9a958c';X.fillRect(t.x-t.w/2,t.y-t.h/2,t.w,t.h);X.fillStyle='#7d786f';for(let i=0;i<4;i++)X.fillRect(t.x-t.w/2+i*t.w/4+2,t.y-t.h/2,2,t.h);}
+  X.save();X.beginPath();X.rect(t.x-t.w/2,t.y-t.h/2,t.w,t.h);X.clip();
+  X.globalAlpha=0.25+0.75*r;X.lineCap='round';
+  const n=Math.ceil(t.st.length*Math.max(.15,r));
+  for(let i=0;i<n;i++){const s=t.st[i];X.strokeStyle=s.c;X.lineWidth=s.w*(t.boss?2:1);X.beginPath();X.moveTo(t.x+s.x1*t.w,t.y+s.y1*t.h);X.quadraticCurveTo(t.x,t.y+s.y2*t.h*.4,t.x+s.x2*t.w,t.y+s.y2*t.h);X.stroke();}
+  X.restore();X.globalAlpha=1;
+  if(t.boss||t.road){X.fillStyle='#000a';X.fillRect(t.x-t.w/2,t.y-t.h/2-9,t.w,5);X.fillStyle='#e0349a';X.fillRect(t.x-t.w/2,t.y-t.h/2-9,t.w*r,5);}
+}
+function draw(){
+  const cam=S.squad-SQ_Y;
+  X.fillStyle='#5d7a45';X.fillRect(0,0,W,H);X.fillStyle='#6b6a66';X.fillRect(RL,0,RR-RL,H);
+  X.fillStyle='#d8d2a8';const o=((cam%40)+40)%40;for(let y=-o;y<H;y+=40)X.fillRect(W/2-3,y,6,20);
+  X.save();X.translate(0,-cam);
+  for(const h of S.houses){if(h.y-cam<-80||h.y-cam>H+20)continue;
+    X.fillStyle=h.wall;X.fillRect(h.x,h.y+10,h.w,h.h-10);
+    X.fillStyle=h.roof;X.beginPath();X.moveTo(h.x-3,h.y+12);X.lineTo(h.x+h.w/2,h.y-6);X.lineTo(h.x+h.w+3,h.y+12);X.fill();
+    X.fillStyle='#6fa6d6';X.fillRect(h.x+9,h.y+20,12,11);X.fillRect(h.x+h.w-21,h.y+20,12,11);X.fillStyle='#7a5236';X.fillRect(h.x+h.w/2-6,h.y+h.h-16,12,16);}
+  for(const t of S.tags){if(t.y-cam<-120||t.y-cam>H+40)continue;drawTag(t);}
+  for(const s of S.shots){const x=s.x+(s.tx-s.x)*s.k,y=s.y+(s.ty-s.y)*s.k-Math.sin(s.k*3.14)*22;
+    X.fillStyle='#7fe0ff';X.beginPath();X.arc(x,y,3+s.g*.8,0,7);X.fill();X.fillStyle='#fff';X.beginPath();X.arc(x-1,y-1,1.4,0,7);X.fill();}
+  for(const p of S.parts){X.globalAlpha=Math.max(0,p.a);X.fillStyle=p.c;X.fillRect(p.x,p.y,3,3);}X.globalAlpha=1;
+  for(const c of cats())drawCat(c.x,c.y,c.g);
+  for(const p of S.pops){X.globalAlpha=Math.min(1,p.a);X.font='bold 13px Malgun Gothic';X.fillStyle='#000a';X.fillText(p.t,p.x-29,p.y-(1.3-p.a)*30+1);X.fillStyle=p.c;X.fillText(p.t,p.x-30,p.y-(1.3-p.a)*30);}X.globalAlpha=1;
+  X.restore();
+  X.fillStyle='rgba(10,12,16,.72)';X.fillRect(0,0,W,44);
+  X.fillStyle='#fff';X.font='bold 15px Malgun Gothic';X.fillText(S.wave>WAVES?'거대 건물 낙서':'웨이브 '+S.wave+' / '+WAVES,10,19);
+  const tmax=S.wave>WAVES?45:30;X.fillStyle='#333';X.fillRect(10,27,200,8);X.fillStyle=S.timer<8?'#ff5a3a':'#7fd17f';X.fillRect(10,27,200*Math.max(0,S.timer)/tmax,8);
+  const prog=S.boss?1-S.boss.hp/(S.boss.max):(S.cleared/Math.max(1,S.cleared+(S.alive||0)));X.fillStyle='#cde';X.font='12px Malgun Gothic';X.fillText((S.boss?'거대 낙서 지우기 ':'구역 정리 ')+Math.round(prog*100)+'%',220,35);
+  
+  X.fillStyle='rgba(10,12,16,.72)';X.fillRect(0,H-30,W,30);X.fillStyle='#cfe';X.font='12.5px Malgun Gothic';
+  X.fillText((S.walking?'걷는 중':'멈춤 — 앞의 낙서를 지우는 중')+'  ·  강화 Lv '+S.lv+'  ·  세척력 '+Math.round(dmg(S.guns[0])),10,H-11);
+  if(S.state==='clear'){X.fillStyle='rgba(0,0,0,.6)';X.fillRect(0,H/2-46,W,92);X.fillStyle='#ffe066';X.font='bold 24px Malgun Gothic';X.fillText('스테이지 클리어!',W/2-92,H/2);X.font='14px Malgun Gothic';X.fillStyle='#fff';X.fillText('「처음부터 다시」로 다시 해 볼 수 있습니다',W/2-130,H/2+28);}
+  if(S.state==='retry'){X.fillStyle='rgba(120,20,10,.55)';X.fillRect(0,H/2-30,W,60);X.fillStyle='#fff';X.font='bold 18px Malgun Gothic';X.fillText('시간 초과 — 웨이브 다시',W/2-108,H/2+6);}
+}
+function drawCat(x,y,g){
+  const bob=S.walking?Math.sin(S.t*12+x)*2:0;y+=bob;
+  X.fillStyle='#00000040';X.beginPath();X.ellipse(x,y+16,14,5,0,0,7);X.fill();
+  X.strokeStyle='#8a8a8a';X.lineWidth=4;X.beginPath();X.moveTo(x+10,y+8);X.quadraticCurveTo(x+22,y,x+18,y-10);X.stroke();
+  X.fillStyle='#b8b8b8';X.beginPath();X.ellipse(x,y+4,12,12,0,0,7);X.fill();X.beginPath();X.arc(x,y-10,10,0,7);X.fill();
+  X.beginPath();X.moveTo(x-9,y-14);X.lineTo(x-7,y-25);X.lineTo(x-1,y-18);X.fill();X.beginPath();X.moveTo(x+9,y-14);X.lineTo(x+7,y-25);X.lineTo(x+1,y-18);X.fill();
+  X.fillStyle='#2aa0d8';X.fillRect(x-12,y-2,24,12); // 작업복
+  X.fillStyle='#ffd23a';X.fillRect(x-10,y-23,20,5); // 두건
+  X.fillStyle='#222';X.fillRect(x-5,y-12,3,3);X.fillRect(x+2,y-12,3,3);
+  X.fillStyle=['#5ab0ff','#4ad08a','#b07aff','#ff9a3a','#ff4d6d'][Math.min(4,g-1)];X.fillRect(x+4,y-4,14,6);X.fillRect(x+14,y-10,4,10);
+  
+}
+function ui(){document.getElementById('bUp').textContent='세척총 강화 (Lv '+S.lv+')';}
+document.getElementById('bUp').onclick=()=>{S.lv++;};
+document.getElementById('bRestart').onclick=()=>{newRun();msg('처음부터 다시 시작합니다');};
+document.getElementById('bSpeed').onclick=()=>{S.speed=S.speed===1?2:S.speed===2?5:1;document.getElementById('bSpeed').textContent='속도 ×'+S.speed;};
+let last=performance.now();
+function loop(now){const dt=Math.min(0.05,(now-last)/1000)*S.speed;last=now;
+  for(let i=0;i<4;i++)step(dt/4);
+  for(const p of S.parts){p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=60*dt;p.a-=dt*1.2;}S.parts=S.parts.filter(p=>p.a>0).slice(-400);
+  for(const p of S.pops)p.a-=dt;S.pops=S.pops.filter(p=>p.a>0);
+  draw();ui();requestAnimationFrame(loop);}
+newRun();requestAnimationFrame(loop);
+</script></body></html>

@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>고양이 소방대 — 1스테이지 시제품</title>
+<style>
+body{margin:0;background:#15171c;color:#eee;font:14px "Malgun Gothic",sans-serif;display:flex;flex-direction:column;align-items:center}
+canvas{display:block;border-radius:10px;margin-top:10px;box-shadow:0 6px 24px #0008}
+#ui{width:420px;display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:8px 0}
+button{padding:10px 6px;border:0;border-radius:9px;background:linear-gradient(#3b86f0,#2a62c4);color:#fff;font:bold 13.5px "Malgun Gothic";cursor:pointer;box-shadow:0 3px 0 #1b3f80}
+button:disabled{background:#4a4d55;box-shadow:0 3px 0 #2c2e33;color:#9a9da5;cursor:default}
+#log{width:420px;color:#aab;font-size:12.5px;line-height:1.6;min-height:40px}
+</style></head><body>
+<canvas id="c" width="420" height="660"></canvas>
+<div id="ui" style="grid-template-columns:1fr 1fr 1fr">
+<button id="bUp">물총 강화</button><button id="bSpeed">속도 ×1</button><button id="bRestart">처음부터 다시</button>
+</div>
+<div id="log">고양이 분대가 불난 골목을 걸어가며 자동으로 불을 끕니다.<br>① 불씨는 시간이 갈수록 자랍니다 → ② 다 자라면(빨간 테두리) 그 집이 타고 옆집으로 옮겨 붙습니다 → ③ 길가 집의 불은 길까지 번져 길을 막고, 분대가 멈춥니다 → ④ 멈춘 사이 시간이 줄어, 웨이브 시간 안에 구역 끝까지 못 가면 다시 합니다. 막히면 아래 강화 버튼으로 물총을 키웁니다.</div>
+<script>
+const C=document.getElementById('c'),X=C.getContext('2d'),W=420,H=660;
+const RL=150,RR=270,PITCH=58,HH=50,SEG=640,WAVES=5,SQ_Y=530;
+const COLS=[{x:8,side:-1,inner:false},{x:76,side:-1,inner:true},{x:282,side:1,inner:true},{x:350,side:1,inner:false}];
+const WALL=['#e8c9a0','#d9a87e','#f0d9b5','#c9b39a','#e3b98f'],ROOF=['#b5523b','#8f4a3a','#6b7fa8','#7a9a5a','#a0633a'];
+let S=null;
+function newRun(keep){
+  const k=keep||{coins:0,lv:1,guns:[1,1,1],reb:0};
+  S={...k,speed:S?S.speed:1,t:0,wave:1,boss:null,state:'walk',squad:0,segStart:0,timer:30,houses:[],fires:[],shots:[],parts:[],pops:[],walking:true};
+  buildSeg();
+}
+function cap(w){return Math.round(26*Math.pow(1.5,w-1));}
+function buildSeg(){
+  const y0=S.segStart, rows=Math.floor(SEG/PITCH);
+  S.houses=S.houses.filter(h=>h.y>y0+10); S.fires=S.fires.filter(f=>f.y>y0+10&&f.fire>0);
+  for(let r=1;r<=rows;r++){
+    const y=y0-r*PITCH;
+    COLS.forEach((c,ci)=>{
+      const h={x:c.x,y,w:62,h:HH,ci,wall:WALL[(r*3+ci)%5],roof:ROOF[(r+ci*2)%5],burnt:false,fire:null};
+      S.houses.push(h);
+      if(Math.random()<0.16+0.04*S.wave&&r>1) ignite(h,0.15);
+    });
+  }
+  S.timer=S.wave>WAVES?45:30;S.cleared=0;
+}
+function ignite(h,frac){if(h.fire||h.burnt)return;const cp=cap(Math.min(S.wave,WAVES));
+  const f={wv:S.wave,x:h.x+h.w/2,y:h.y+h.h/2,cap:cp,fire:cp*frac,full:0,house:h,road:false,w:46};h.fire=f;S.fires.push(f);}
+function roadFire(y,side){const cp=cap(Math.min(S.wave,WAVES))*1.2;
+  const f={wv:S.wave,x:side<0?RL+34:RR-34,y,cap:cp,fire:cp*0.4,full:0,house:null,road:true,w:56};S.fires.push(f);pop(f,'길이 막힘!','#ff7a50');}
+function bossFire(){const cp=cap(WAVES)*9;const f={x:W/2,y:S.segStart-SEG+40,cap:cp,fire:cp*0.3,full:0,house:null,road:true,boss:true,w:200};S.fires.push(f);S.boss=f;}
+function neigh(h){return S.houses.filter(o=>!o.burnt&&!o.fire&&((o.ci===h.ci&&Math.abs(o.y-h.y)<PITCH+2)||(Math.abs(o.ci-h.ci)===1&&COLS[o.ci].side===COLS[h.ci].side&&Math.abs(o.y-h.y)<2)));}
+function cats(){const n=S.guns.length;return S.guns.map((g,i)=>({x:W/2-(n-1)*20+i*40,y:S.squad+(i%2)*14,g,i}));}
+function dmg(g){return (5+S.lv*2.4)*Math.pow(2.1,g-1)*(1+S.reb*0.9);}
+function step(dt){
+  S.t+=dt;
+  if(S.state==='clear')return;
+  if(S.state==='retry'){S.rt-=dt;if(S.rt<=0){S.squad=S.segStart;S.fires=[];S.houses=[];S.boss=null;buildSeg();if(S.wave>WAVES)bossFire();S.state='walk';}return;}
+  S.timer-=dt;
+  if(S.timer<=0){S.state='retry';S.rt=1.5;msg('시간 안에 구역을 못 지났습니다 — 웨이브 다시 (총을 강화해 보세요)');return;}
+  for(const f of S.fires){
+    if(f.fire<=0)continue;
+    f.fire=Math.min(f.cap,f.fire+f.cap*(f.boss?0.05:0.11)*dt);
+    if(f.fire>=f.cap){f.full+=dt;
+      if(f.house&&!f.house.burnt&&f.full>1.2){f.house.burnt=true;pop(f,'집이 탐','#ff5050');}
+      if(f.full>1.6&&!f.boss){f.full=0;
+        if(f.house){const nb=neigh(f.house);if(nb.length){const o=nb[Math.random()*nb.length|0];ignite(o,0.3);pop(o.fire,'옮겨 붙음','#ff9a50');}
+          if(COLS[f.house.ci].inner&&!S.fires.some(r=>r.road&&r.fire>0&&Math.abs(r.y-f.y)<PITCH))roadFire(f.y,COLS[f.house.ci].side);}}}
+  }
+  const block=S.fires.some(f=>f.fire>0&&f.y<S.squad&&f.y>S.squad-110);
+  S.walking=!block;
+  if(!block)S.squad-=46*dt;
+  const alive=S.fires.filter(f=>f.fire>0&&f.wv===S.wave).length;S.alive=alive;
+  if(S.wave<=WAVES&&S.squad<S.segStart-SEG)S.squad=S.segStart-SEG;
+  for(const c of cats()){
+    S['cd'+c.i]=(S['cd'+c.i]||0)-dt; if(S['cd'+c.i]>0)continue;
+    const cand=S.fires.filter(f=>f.fire>0&&f.y<c.y+170&&f.y>c.y-300);
+    if(!cand.length)continue;
+    cand.sort((a,b)=>((a.road?-400:0)+Math.hypot(a.x-c.x,a.y-c.y))-((b.road?-400:0)+Math.hypot(b.x-c.x,b.y-c.y)));
+    const f=cand[Math.min(c.i%2,cand.length-1)];S['cd'+c.i]=0.3;
+    S.shots.push({x:c.x,y:c.y-18,tx:f.x+(Math.random()-.5)*20,ty:f.y+(Math.random()-.5)*16,f,d:dmg(c.g),k:0,g:c.g});
+  }
+  for(const s of S.shots){s.k+=dt*3.4;if(s.k>=1&&!s.done){s.done=true;splash(s.tx,s.ty);
+    if(s.f.fire>0){s.f.fire-=s.d;if(s.f.fire<=0){s.f.fire=0;reward(s.f);}}}}
+  S.shots=S.shots.filter(s=>!s.done);
+  S.fires=S.fires.filter(f=>f.fire>0);
+  if(S.wave<=WAVES&&S.squad<=S.segStart-SEG&&S.alive===0){S.wave++;S.segStart-=SEG;buildSeg();
+    if(S.wave>WAVES){bossFire();msg('큰 화재 등장! 끄면 스테이지 클리어');}else msg('웨이브 '+S.wave);}
+  if(S.boss&&S.boss.fire<=0){S.state='clear';msg('1스테이지 클리어! ');}
+  if(S.boss&&S.squad<S.boss.y+120)S.squad=S.boss.y+120;
+}
+function reward(f){if(f.wv===S.wave)S.cleared++;const base=Math.round((f.boss?150:8)*Math.pow(1.3,Math.min(S.wave,WAVES)-1));
+  const th=f.house&&!f.house.burnt?Math.round(base*0.8):0;pop(f,th?'집을 지킴!':'꺼짐','#ffe066');if(f.house)f.house.fire=null;}
+function splash(x,y){for(let i=0;i<4;i++)S.parts.push({x,y,vx:(Math.random()-.5)*90,vy:-Math.random()*70,a:.5,c:'#9fe0ff'});}
+function pop(f,t,c){if(f)S.pops.push({x:f.x,y:f.y-20,t,c,a:1.3});}
+function msg(t){document.getElementById('log').innerHTML='<b style="color:#ffd27a">'+t+'</b>';}
+function draw(){
+  const cam=S.squad-SQ_Y;
+  X.fillStyle='#5d7a45';X.fillRect(0,0,W,H);
+  X.fillStyle='#6b6a66';X.fillRect(RL,0,RR-RL,H);
+  X.fillStyle='#d8d2a8';const o=((cam%40)+40)%40;for(let y=-o;y<H;y+=40)X.fillRect(W/2-3,y,6,20);
+  X.save();X.translate(0,-cam);
+  for(const h of S.houses){ if(h.y-cam<-80||h.y-cam>H+20)continue;
+    X.fillStyle=h.burnt?'#3b3532':h.wall;X.fillRect(h.x,h.y+10,h.w,h.h-10);
+    X.fillStyle=h.burnt?'#262120':h.roof;X.beginPath();X.moveTo(h.x-3,h.y+12);X.lineTo(h.x+h.w/2,h.y-6);X.lineTo(h.x+h.w+3,h.y+12);X.fill();
+    if(!h.burnt){X.fillStyle='#6fa6d6';X.fillRect(h.x+9,h.y+20,12,11);X.fillRect(h.x+h.w-21,h.y+20,12,11);X.fillStyle='#7a5236';X.fillRect(h.x+h.w/2-6,h.y+h.h-16,12,16);}
+  }
+  for(const f of S.fires){ if(f.y-cam<-90||f.y-cam>H+40)continue;
+    const r=f.fire/f.cap, s=(f.boss?1.8:0.45)+0.75*r, fl=0.85+0.15*Math.sin(S.t*14+f.x);
+    const bw=f.w*s,bh=(f.boss?70:40)*s*fl;
+    const g=X.createRadialGradient(f.x,f.y+6,2,f.x,f.y,bw*.7);g.addColorStop(0,'rgba(255,240,150,.95)');g.addColorStop(.45,'rgba(255,140,40,.9)');g.addColorStop(1,'rgba(220,40,20,0)');
+    X.fillStyle=g;X.beginPath();X.ellipse(f.x,f.y-bh*.25,bw*.55,bh*.8,0,0,7);X.fill();
+    X.fillStyle='rgba(255,250,200,.9)';X.beginPath();X.ellipse(f.x,f.y,bw*.18,bh*.3,0,0,7);X.fill();
+    if(Math.random()<0.25)S.parts.push({x:f.x+(Math.random()-.5)*bw*.6,y:f.y-bh*.4,vx:(Math.random()-.5)*20,vy:-40-Math.random()*40,a:.8,c:'#ffb040'});
+    if(r>=1&&!f.boss){X.strokeStyle='rgba(255,60,60,'+(0.5+0.5*Math.sin(S.t*10))+')';X.lineWidth=2;X.strokeRect(f.x-bw*.55,f.y-bh,bw*1.1,bh*1.2);}
+    if(f.boss){X.fillStyle='#000a';X.fillRect(f.x-90,f.y-90,180,10);X.fillStyle='#ff5a3a';X.fillRect(f.x-90,f.y-90,180*r,10);}
+  }
+  for(const s of S.shots){const x=s.x+(s.tx-s.x)*s.k,y=s.y+(s.ty-s.y)*s.k-Math.sin(s.k*3.14)*22;
+    X.fillStyle='#4cc3ff';X.beginPath();X.arc(x,y,3+s.g*.8,0,7);X.fill();X.fillStyle='#d8f4ff';X.beginPath();X.arc(x-1,y-1,1.4,0,7);X.fill();}
+  for(const p of S.parts){X.globalAlpha=Math.max(0,p.a);X.fillStyle=p.c;X.fillRect(p.x,p.y,3,3);}X.globalAlpha=1;
+  for(const c of cats())drawCat(c.x,c.y,c.g);
+  for(const p of S.pops){X.globalAlpha=Math.min(1,p.a);X.font='bold 13px Malgun Gothic';X.fillStyle='#000a';X.fillText(p.t,p.x-29,p.y-(1.3-p.a)*30+1);X.fillStyle=p.c;X.fillText(p.t,p.x-30,p.y-(1.3-p.a)*30);}X.globalAlpha=1;
+  X.restore();
+  X.fillStyle='rgba(10,12,16,.72)';X.fillRect(0,0,W,44);
+  X.fillStyle='#fff';X.font='bold 15px Malgun Gothic';X.fillText(S.wave>WAVES?'큰 화재':'웨이브 '+S.wave+' / '+WAVES,10,19);
+  const tmax=S.wave>WAVES?45:30;X.fillStyle='#333';X.fillRect(10,27,200,8);X.fillStyle=S.timer<8?'#ff5a3a':'#7fd17f';X.fillRect(10,27,200*Math.max(0,S.timer)/tmax,8);
+  const prog=S.boss?1-S.boss.fire/(S.boss.cap):(S.cleared/Math.max(1,S.cleared+(S.alive||0)));X.fillStyle='#cde';X.font='12px Malgun Gothic';X.fillText((S.boss?'큰 불길 진압 ':'구역 정리 ')+Math.round(prog*100)+'%',220,35);
+  
+  X.fillStyle='rgba(10,12,16,.72)';X.fillRect(0,H-30,W,30);X.fillStyle='#cfe';X.font='12.5px Malgun Gothic';
+  X.fillText((S.walking?'걷는 중':'멈춤 — 앞의 불을 끄는 중')+'  ·  강화 Lv '+S.lv+'  ·  물줄기 '+Math.round(dmg(S.guns[0])),10,H-11);
+  if(S.state==='clear'){X.fillStyle='rgba(0,0,0,.6)';X.fillRect(0,H/2-46,W,92);X.fillStyle='#ffe066';X.font='bold 24px Malgun Gothic';X.fillText('스테이지 클리어!',W/2-92,H/2);X.font='14px Malgun Gothic';X.fillStyle='#fff';X.fillText('「처음부터 다시」로 다시 해 볼 수 있습니다',W/2-130,H/2+28);}
+  if(S.state==='retry'){X.fillStyle='rgba(120,20,10,.55)';X.fillRect(0,H/2-30,W,60);X.fillStyle='#fff';X.font='bold 18px Malgun Gothic';X.fillText('시간 초과 — 웨이브 다시',W/2-108,H/2+6);}
+}
+function drawCat(x,y,g){
+  const bob=S.walking?Math.sin(S.t*12+x)*2:0;y+=bob;
+  X.fillStyle='#00000040';X.beginPath();X.ellipse(x,y+16,14,5,0,0,7);X.fill();
+  X.strokeStyle='#d4802a';X.lineWidth=4;X.beginPath();X.moveTo(x+10,y+8);X.quadraticCurveTo(x+22,y,x+18,y-10);X.stroke();
+  X.fillStyle='#f2a046';X.beginPath();X.ellipse(x,y+4,12,12,0,0,7);X.fill();
+  X.beginPath();X.arc(x,y-10,10,0,7);X.fill();
+  X.beginPath();X.moveTo(x-9,y-14);X.lineTo(x-7,y-25);X.lineTo(x-1,y-18);X.fill();X.beginPath();X.moveTo(x+9,y-14);X.lineTo(x+7,y-25);X.lineTo(x+1,y-18);X.fill();
+  X.fillStyle='#d03b2e';X.fillRect(x-10,y-22,20,6);X.fillStyle='#ffd23a';X.fillRect(x-3,y-22,6,6);
+  X.fillStyle='#222';X.fillRect(x-5,y-12,3,3);X.fillRect(x+2,y-12,3,3);
+  X.fillStyle=['#5ab0ff','#4ad08a','#b07aff','#ff9a3a','#ff4d6d'][Math.min(4,g-1)];X.fillRect(x+4,y-4,14,6);X.fillRect(x+14,y-10,4,10);
+  
+}
+function ui(){document.getElementById('bUp').textContent='물총 강화 (Lv '+S.lv+')';}
+document.getElementById('bUp').onclick=()=>{S.lv++;};
+document.getElementById('bRestart').onclick=()=>{newRun();msg('처음부터 다시 시작합니다');};
+document.getElementById('bSpeed').onclick=()=>{S.speed=S.speed===1?2:S.speed===2?5:1;document.getElementById('bSpeed').textContent='속도 ×'+S.speed;};
+let last=performance.now();
+function loop(now){const dt=Math.min(0.05,(now-last)/1000)*S.speed;last=now;
+  for(let i=0;i<4;i++)step(dt/4);
+  for(const p of S.parts){p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=60*dt;p.a-=dt*1.2;}S.parts=S.parts.filter(p=>p.a>0).slice(-400);
+  for(const p of S.pops)p.a-=dt;S.pops=S.pops.filter(p=>p.a>0);
+  draw();ui();requestAnimationFrame(loop);}
+newRun();requestAnimationFrame(loop);
+</script></body></html>
